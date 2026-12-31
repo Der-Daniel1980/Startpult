@@ -86,9 +86,11 @@ enum Punkt {
     Widget(usize),
     Leiste(usize),
     Weg(usize),
-    /// Nur der Rahmen um die vier Knöpfe
+    /// Nur der Rahmen um die Knöpfe
     Kanten,
     Kante(usize),
+    /// Kacheln im Widget, Platz in KACHELN
+    Kachel(usize),
     /// Schieberegler: 0 = Widget, 1 = Leiste
     Klar(usize),
     Option(usize),
@@ -160,13 +162,22 @@ fn bildschirm(p: Option<(i32, i32)>) -> (Flaeche, u32) {
     }
 }
 
-fn raster(leiste: bool, kante: Kante, dpi: u32) -> Raster {
+fn raster(e: &Einstellungen, leiste: bool, dpi: u32) -> Raster {
     if leiste {
-        let spalten = if matches!(kante, Kante::Oben | Kante::Unten) { i32::MAX } else { 1 };
-        Raster { spalten, breite: px(44, dpi), hoehe: px(44, dpi), rand: px(5, dpi) }
+        let n = e.sichtbar(true).len().max(1) as i32;
+        let (spalten, zeilen) = if matches!(e.kante, Kante::Oben | Kante::Unten) { (n, 1) } else { (1, n) };
+        Raster { spalten, zeilen, breite: px(44, dpi), hoehe: px(44, dpi), rand: px(5, dpi) }
     } else {
-        Raster { spalten: 3, breite: px(108, dpi), hoehe: px(84, dpi), rand: px(8, dpi) }
+        let (spalten, zeilen) = e.kacheln_jetzt();
+        Raster { spalten, zeilen, breite: px(108, dpi), hoehe: px(84, dpi), rand: px(8, dpi) }
     }
+}
+
+/// So viele Kacheln passen auf den Bildschirm, auf dem das Widget liegt
+fn kacheln_platz(e: &Einstellungen) -> (i32, i32) {
+    let (a, dpi) = bildschirm(e.widget_pos);
+    let r = raster(e, false, dpi);
+    ((a.2 - a.0 - 2 * r.rand) / r.breite, (a.3 - a.1 - 2 * r.rand) / r.hoehe)
 }
 
 fn speichern() {
@@ -418,7 +429,7 @@ fn anordnen() {
             let n = e.sichtbar(i == 1).len();
             let pos = if i == 0 { e.widget_pos } else { e.leiste_pos };
             let (a, dpi) = bildschirm(pos);
-            let (b, ho) = raster(i == 1, e.kante, dpi).groesse(n);
+            let (b, ho) = raster(&e, i == 1, dpi).groesse();
             let (b, ho) = if n == 0 { (px(210, dpi), px(if i == 0 { 56 } else { 44 }, dpi)) } else { (b, ho) };
             let (x, y) = if i == 0 {
                 einpassen(pos.unwrap_or((a.2 - b - px(24, dpi), a.1 + px(24, dpi))), (b, ho), a)
@@ -442,10 +453,10 @@ fn tipps_anlegen(h: HWND, e: &Einstellungen) {
         if app(|a| a.farben.grund) == DUNKEL.grund {
             let _ = SetWindowTheme(t, w!("DarkMode_Explorer"), None);
         }
-        let r = raster(true, e.kante, GetDpiForWindow(h));
+        let r = raster(e, true, GetDpiForWindow(h));
         let v = e.sichtbar(true);
         for (i, &p) in v.iter().enumerate() {
-            let (x, y) = r.ecke(i, v.len());
+            let (x, y) = r.ecke(i);
             let mut name = system::weit(&e.programme[p].name);
             let info = TTTOOLINFOW {
                 cbSize: size_of::<TTTOOLINFOW>() as u32,
@@ -479,11 +490,11 @@ fn flaeche_zeichnen(h: HWND, leiste: bool) {
             b.zeile("Rechtsklick öffnet das Menü", ganz, b.f.leise, DT_CENTER);
             return;
         }
-        let r = raster(leiste, e.kante, b.dpi);
+        let r = raster(&e, leiste, b.dpi);
         let g = b.px(if leiste { 28 } else { 40 });
         for (i, &nr) in v.iter().enumerate() {
             let p = &e.programme[nr];
-            let (x, y) = r.ecke(i, v.len());
+            let (x, y) = r.ecke(i);
             let s = b.px(2);
             if hover == Some(i) {
                 b.rund(RECT { left: x + s, top: y + s, right: x + r.breite - s, bottom: y + r.hoehe - s }, b.f.hover);
@@ -508,8 +519,8 @@ unsafe extern "system" fn flaeche_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
         let leiste = zeichen & 3 == 2;
         let platz = |l: LPARAM| {
             let (x, y) = maus(l);
-            let (n, kante) = app(|a| (a.e.sichtbar(leiste).len(), a.e.kante));
-            raster(leiste, kante, GetDpiForWindow(h)).treffer(x, y, n)
+            let dpi = GetDpiForWindow(h);
+            app(|a| raster(&a.e, leiste, dpi).treffer(x, y, a.e.sichtbar(leiste).len()))
         };
         match m {
             WM_WINDOWPOSCHANGING if zeichen & 4 != 0 => {
@@ -639,6 +650,17 @@ const OPTIONEN: [&str; 5] = ["Widget anzeigen", "Leiste anzeigen", "Leiste immer
 const KNOPF: i32 = 36;
 const KNOPF_AB: i32 = BREITE - 20 - 4 * KNOPF;
 const KANTEN: [(Kante, &str); 4] = [(Kante::Links, "\u{E72B}"), (Kante::Oben, "\u{E74A}"), (Kante::Unten, "\u{E74B}"), (Kante::Rechts, "\u{E72A}")];
+/// Knöpfe für die Kacheln: linker Rand, Wirkung, Zeichen. Zwischen Minus und Plus steht jeweils die Zahl.
+const KACHEL: i32 = 28;
+const KACHELN: [(i32, Schritt, &str); 5] = [
+    (140, Schritt::Drehen, "\u{E8AB}"),
+    (176, Schritt::Schmaler, "\u{E738}"),
+    (228, Schritt::Breiter, "\u{E710}"),
+    (272, Schritt::Flacher, "\u{E738}"),
+    (324, Schritt::Hoeher, "\u{E710}"),
+];
+/// Zeilen im Teil „Ansicht“: Rand, Kacheln, zwei Regler
+const ANSICHT: usize = 4;
 /// Schieberegler
 const REGLER: (i32, i32) = (KNOPF_AB + 4, BREITE - 66);
 
@@ -660,7 +682,7 @@ struct Lage {
 
 impl Lage {
     fn neu(anzahl: usize, ab: usize, platz: i32, neue: bool) -> Lage {
-        let fest = 2 * RAND + KOPF + 3 * TRENNER + (OPTIONEN.len() + 6 + neue as usize) as i32 * ZEILE;
+        let fest = 2 * RAND + KOPF + 3 * TRENNER + (OPTIONEN.len() + ANSICHT + 3 + neue as usize) as i32 * ZEILE;
         let zeilen = anzahl.min(((platz - fest) / ZEILE).max(3) as usize);
         Lage { anzahl, ab: ab.min(anzahl - zeilen), zeilen, neue }
     }
@@ -679,7 +701,7 @@ impl Lage {
     }
 
     fn befehle(&self) -> i32 {
-        self.ansicht() + 3 * ZEILE + TRENNER
+        self.ansicht() + ANSICHT as i32 * ZEILE + TRENNER
     }
 
     fn hoehe(&self) -> i32 {
@@ -703,11 +725,12 @@ impl Lage {
         if let Some(i) = in_liste(self.optionen(), OPTIONEN.len()) {
             return Some(Punkt::Option(i));
         }
-        if let Some(i) = in_liste(self.ansicht(), 3) {
+        if let Some(i) = in_liste(self.ansicht(), ANSICHT) {
             return Some(match i {
                 0 if (KNOPF_AB..KNOPF_AB + 4 * KNOPF).contains(&x) => Punkt::Kante(((x - KNOPF_AB) / KNOPF) as usize),
+                1 => KACHELN.iter().position(|k| (k.0..k.0 + KACHEL).contains(&x)).map_or(Punkt::Kanten, Punkt::Kachel),
                 0 => Punkt::Kanten,
-                _ => Punkt::Klar(i - 1),
+                _ => Punkt::Klar(i - 2),
             });
         }
         in_liste(self.befehle(), self.unten().len()).map(|i| self.unten()[i])
@@ -765,6 +788,7 @@ fn menue_anordnen(ort: Option<(i32, i32)>) {
 fn menue_zeichnen(h: HWND) {
     let l = lage(h);
     let (e, hover, autostart, update) = app(|a| (a.e.clone(), a.menue_hover, a.autostart, a.update.lage()));
+    let platz = kacheln_platz(&e);
     malen(h, |b, _| {
         let feld = |x0: i32, y: i32, x1: i32, hoehe: i32| RECT { left: b.px(x0), top: b.px(y), right: b.px(x1), bottom: b.px(y + hoehe) };
         let (sw, sl, sx) = (BREITE - 164, BREITE - 104, BREITE - 44);
@@ -804,6 +828,9 @@ fn menue_zeichnen(h: HWND) {
             }
             b.haken([e.widget_an, e.leiste_an, e.leiste_vorn, autostart, e.aktualisieren][i], feld(14, y, 42, ZEILE));
             b.zeile(t, feld(48, y, BREITE - RAND, ZEILE), b.f.text, DT_LEFT);
+            if i < 2 {
+                b.text("mit der Maus verschieben", feld(160, y, BREITE - 16, ZEILE), 12, b.f.leise, DT_SINGLELINE | DT_VCENTER | DT_RIGHT, w!("Segoe UI"));
+            }
         }
         let y = l.ansicht();
         b.zeile("Rand für die Leiste", feld(18, y, KNOPF_AB, ZEILE), b.f.text, DT_LEFT);
@@ -814,8 +841,22 @@ fn menue_zeichnen(h: HWND) {
             }
             b.text(z, r, 12, if k == e.kante { b.f.akzent } else { b.f.leise }, DT_SINGLELINE | DT_VCENTER | DT_CENTER, w!("Segoe MDL2 Assets"));
         }
+        let yk = y + ZEILE;
+        b.zeile("Kacheln im Widget", feld(18, yk, KACHELN[0].0, ZEILE), b.f.text, DT_LEFT);
+        for (i, (x, was, z)) in KACHELN.into_iter().enumerate() {
+            let r = feld(x, yk + 2, x + KACHEL, ZEILE - 4);
+            let geht = e.kacheln_nach(was, platz).is_some();
+            if geht && hover == Some(Punkt::Kachel(i)) {
+                b.rund(r, b.f.hover);
+            }
+            b.text(z, r, 11, if geht { b.f.leise } else { b.f.rand }, DT_SINGLELINE | DT_VCENTER | DT_CENTER, w!("Segoe MDL2 Assets"));
+        }
+        let (s, z) = e.kacheln_jetzt();
+        for (t, x, bis, c) in [(s.to_string(), 204, 228, b.f.text), ("×".into(), 256, 272, b.f.leise), (z.to_string(), 300, 324, b.f.text)] {
+            b.zeile(&t, feld(x, yk, bis, ZEILE), c, DT_CENTER);
+        }
         for (i, t) in ["Widget durchsichtig", "Leiste durchsichtig"].into_iter().enumerate() {
-            let y = y + (i as i32 + 1) * ZEILE;
+            let y = y + (i as i32 + 2) * ZEILE;
             b.zeile(t, feld(18, y, REGLER.0 - 8, ZEILE), b.f.text, DT_LEFT);
             let x = REGLER.0 + (REGLER.1 - REGLER.0) * e.klar[i] as i32 / 100;
             b.fuellen(feld(REGLER.0, y + ZEILE / 2 - 1, REGLER.1, 3), b.f.rand);
@@ -851,6 +892,11 @@ fn ausfuehren(h: HWND, p: Punkt) {
             // Mitte des gewählten Rands auf dem Bildschirm, auf dem die Leiste gerade liegt
             let (a, _) = bildschirm(app(|z| z.e.leiste_pos));
             app(|z| (z.e.kante, z.e.leiste_pos) = (KANTEN[i].0, Some(((a.0 + a.2) / 2, (a.1 + a.3) / 2))));
+        }
+        Punkt::Kachel(i) => {
+            let e = app(|a| a.e.clone());
+            let Some(neu) = e.kacheln_nach(KACHELN[i].1, kacheln_platz(&e)) else { return };
+            app(|a| a.e.kacheln = neu);
         }
         Punkt::Widget(i) => app(|a| a.e.programme[i].widget ^= true),
         Punkt::Leiste(i) => app(|a| a.e.programme[i].leiste ^= true),
@@ -1340,7 +1386,13 @@ mod tests {
         assert_eq!(l.treffer(60, l.optionen() + 3 * ZEILE), Some(Punkt::Option(3)));
         assert_eq!(l.treffer(60, l.ansicht()), Some(Punkt::Kanten));
         assert_eq!(l.treffer(KNOPF_AB + 4 * KNOPF - 1, l.ansicht()), Some(Punkt::Kante(3)));
-        assert_eq!(l.treffer(REGLER.0, l.ansicht() + 2 * ZEILE), Some(Punkt::Klar(1)));
+        for (i, k) in KACHELN.iter().enumerate() {
+            assert_eq!(l.treffer(k.0, l.ansicht() + ZEILE), Some(Punkt::Kachel(i)));
+            assert_eq!(l.treffer(k.0 + KACHEL - 1, l.ansicht() + ZEILE), Some(Punkt::Kachel(i)));
+        }
+        assert_eq!(l.treffer(210, l.ansicht() + ZEILE), Some(Punkt::Kanten));
+        assert_eq!(l.treffer(REGLER.0, l.ansicht() + 2 * ZEILE), Some(Punkt::Klar(0)));
+        assert_eq!(l.treffer(REGLER.0, l.ansicht() + 3 * ZEILE), Some(Punkt::Klar(1)));
         assert_eq!((regler_wert(0), regler_wert(REGLER.0 + 1), regler_wert((REGLER.0 + REGLER.1) / 2), regler_wert(999)), (0, 0, 50, 100));
         assert_eq!(l.treffer(60, l.befehle()), Some(Punkt::Hinzu));
         assert_eq!(l.treffer(60, l.hoehe() - RAND - 1), Some(Punkt::Ende));

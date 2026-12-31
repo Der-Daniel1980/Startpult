@@ -14,6 +14,8 @@ für Windows, `startpult-linux-x64.tar.gz` für Linux. Sie sind nicht signiert, 
 - **Rechtsklick** auf Widget oder Leiste öffnet das Menü. Dort legen Haken fest, was im Widget und was in der Leiste steht.
 - **Position:** Widget oder Leiste mit gedrückter Maustaste ziehen. Die Leiste legt sich an den nächsten Bildschirmrand;
   im Menü geht das auch über die Pfeile bei „Rand für die Leiste“.
+- **Kacheln:** Spalten × Zeilen des Widgets im Menü mit − und + einstellen, zum Beispiel 3 × 3 oder 4 × 2. ⇄ tauscht
+  Breit- und Hochformat. Es haben immer alle angehakten Programme Platz.
 - **Durchsichtig:** zwei Regler im Menü, 0 bis 100 %. Nur der Hintergrund wird durchsichtig, Symbole und Namen bleiben.
 - **Hinzufügen:** Programm oder Verknüpfung auf Widget, Leiste oder Menü ziehen, oder im Menü „Programm hinzufügen …“.
 - **Entfernen:** im Menü auf das × in der Zeile. Das Programm selbst bleibt unberührt.

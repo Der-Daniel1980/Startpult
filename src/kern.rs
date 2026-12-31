@@ -28,6 +28,8 @@ pub struct Einstellungen {
     pub kante: Kante,
     /// Durchsichtigkeit des Hintergrunds in Prozent: [Widget, Leiste]
     pub klar: [u8; 2],
+    /// Kacheln im Widget: Spalten und Zeilen. Reicht der Platz nicht, kommen Zeilen dazu.
+    pub kacheln: (i32, i32),
     /// Linke obere Ecke des Widgets
     pub widget_pos: Option<(i32, i32)>,
     /// Mitte der Leiste
@@ -36,8 +38,28 @@ pub struct Einstellungen {
 
 impl Default for Einstellungen {
     fn default() -> Self {
-        Einstellungen { programme: Vec::new(), widget_an: true, leiste_an: true, leiste_vorn: false, aktualisieren: true, kante: Kante::Unten, klar: [50; 2], widget_pos: None, leiste_pos: None }
+        Einstellungen { programme: Vec::new(), widget_an: true, leiste_an: true, leiste_vorn: false, aktualisieren: true, kante: Kante::Unten, klar: [50; 2], kacheln: (3, 1), widget_pos: None, leiste_pos: None }
     }
+}
+
+/// Mehr Kacheln je Richtung bietet das Menü nicht an
+pub const KACHELN_MAX: i32 = 12;
+
+/// Knöpfe im Menü für die Kacheln
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Schritt {
+    Schmaler,
+    Breiter,
+    Flacher,
+    Hoeher,
+    /// Breit- und Hochformat tauschen
+    Drehen,
+}
+
+fn kacheln_lesen(t: &str) -> Option<(i32, i32)> {
+    let (s, z) = t.split_once('x')?;
+    let zahl = |t: &str| t.trim().parse::<i32>().ok().filter(|z| (1..=KACHELN_MAX).contains(z));
+    Some((zahl(s)?, zahl(z)?))
 }
 
 fn punkt(t: &str) -> Option<(i32, i32)> {
@@ -71,6 +93,7 @@ impl Einstellungen {
                 ("kante", "rechts") => e.kante = Kante::Rechts,
                 ("widget_klar", v) => e.klar[0] = v.parse().map_or(e.klar[0], |k: u8| k.min(100)),
                 ("leiste_klar", v) => e.klar[1] = v.parse().map_or(e.klar[1], |k: u8| k.min(100)),
+                ("kacheln", v) => e.kacheln = kacheln_lesen(v).unwrap_or(e.kacheln),
                 ("widget_pos", v) => e.widget_pos = punkt(v),
                 ("leiste_pos", v) => e.leiste_pos = punkt(v),
                 _ => {}
@@ -86,7 +109,7 @@ impl Einstellungen {
             Kante::Links => "links",
             Kante::Rechts => "rechts",
         };
-        let mut t = format!("widget={}\nleiste={}\nleiste_vorn={}\naktualisieren={}\nkante={kante}\nwidget_klar={}\nleiste_klar={}\n", self.widget_an as u8, self.leiste_an as u8, self.leiste_vorn as u8, self.aktualisieren as u8, self.klar[0], self.klar[1]);
+        let mut t = format!("widget={}\nleiste={}\nleiste_vorn={}\naktualisieren={}\nkante={kante}\nwidget_klar={}\nleiste_klar={}\nkacheln={}x{}\n", self.widget_an as u8, self.leiste_an as u8, self.leiste_vorn as u8, self.aktualisieren as u8, self.klar[0], self.klar[1], self.kacheln.0, self.kacheln.1);
         if let Some((x, y)) = self.widget_pos {
             t += &format!("widget_pos={x},{y}\n");
         }
@@ -125,31 +148,59 @@ impl Einstellungen {
     }
 }
 
+impl Einstellungen {
+    /// Spalten und Zeilen des Widgets, so dass jedes angehakte Programm Platz hat
+    pub fn kacheln_jetzt(&self) -> (i32, i32) {
+        let n = self.sichtbar(false).len() as i32;
+        let (s, z) = self.kacheln;
+        (s, z.max((n + s - 1) / s))
+    }
+
+    /// Neue Kacheln nach einem Knopfdruck. `max` ist, was auf den Bildschirm passt; ohne Ergebnis geht es nicht weiter.
+    pub fn kacheln_nach(&self, was: Schritt, max: (i32, i32)) -> Option<(i32, i32)> {
+        let n = self.sichtbar(false).len() as i32;
+        let (s, z) = self.kacheln_jetzt();
+        let neu = match was {
+            Schritt::Schmaler => (s - 1, self.kacheln.1),
+            Schritt::Breiter => (s + 1, self.kacheln.1),
+            // Weniger Zeilen, als die Programme brauchen: dafür breiter
+            Schritt::Flacher if z > 1 => (s.max((n + z - 2) / (z - 1)), z - 1),
+            Schritt::Flacher => return None,
+            Schritt::Hoeher => (s, z + 1),
+            Schritt::Drehen => (z, s),
+        };
+        if neu.0 < 1 {
+            return None;
+        }
+        let hoehe = neu.1.max((n + neu.0 - 1) / neu.0);
+        // Kleiner werden geht immer, auch wenn es gerade zu groß für den Bildschirm ist
+        let passt = |neu: i32, alt: i32, max: i32| neu <= max.min(KACHELN_MAX) || neu <= alt;
+        (neu != (s, z) && passt(neu.0, s, max.0) && passt(hoehe, z, max.1)).then_some(neu)
+    }
+}
+
 /// Anordnung gleich großer Kacheln in Reihen
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Raster {
     pub spalten: i32,
+    pub zeilen: i32,
     pub breite: i32,
     pub hoehe: i32,
     pub rand: i32,
 }
 
 impl Raster {
-    pub fn groesse(&self, anzahl: usize) -> (i32, i32) {
-        let n = (anzahl as i32).max(1);
-        let s = self.spalten.clamp(1, n);
-        let z = (n + s - 1) / s;
-        (2 * self.rand + s * self.breite, 2 * self.rand + z * self.hoehe)
+    pub fn groesse(&self) -> (i32, i32) {
+        (2 * self.rand + self.spalten * self.breite, 2 * self.rand + self.zeilen * self.hoehe)
     }
 
-    pub fn ecke(&self, i: usize, anzahl: usize) -> (i32, i32) {
-        let s = self.spalten.clamp(1, (anzahl as i32).max(1));
-        (self.rand + i as i32 % s * self.breite, self.rand + i as i32 / s * self.hoehe)
+    pub fn ecke(&self, i: usize) -> (i32, i32) {
+        (self.rand + i as i32 % self.spalten * self.breite, self.rand + i as i32 / self.spalten * self.hoehe)
     }
 
     pub fn treffer(&self, x: i32, y: i32, anzahl: usize) -> Option<usize> {
         (0..anzahl).find(|&i| {
-            let (l, o) = self.ecke(i, anzahl);
+            let (l, o) = self.ecke(i);
             (l..l + self.breite).contains(&x) && (o..o + self.hoehe).contains(&y)
         })
     }
@@ -190,7 +241,7 @@ mod tests {
     use super::*;
 
     fn beispiel() -> Einstellungen {
-        let mut e = Einstellungen { leiste_vorn: true, aktualisieren: false, kante: Kante::Rechts, klar: [0, 85], widget_pos: Some((-2500, 40)), leiste_pos: Some((3, -7)), ..Default::default() };
+        let mut e = Einstellungen { leiste_vorn: true, aktualisieren: false, kante: Kante::Rechts, klar: [0, 85], kacheln: (4, 2), widget_pos: Some((-2500, 40)), leiste_pos: Some((3, -7)), ..Default::default() };
         e.aufnehmen("Größe = \"Ä\"", r"C:\Ein Ordner\ü.exe");
         e.aufnehmen("Zwei", "/opt/zwei");
         e.programme[1].widget = false;
@@ -241,12 +292,59 @@ mod tests {
     }
 
     #[test]
+    fn kacheln_fassen_immer_alle_programme() {
+        use Schritt::*;
+        let mut e = Einstellungen::default();
+        for i in 0..8 {
+            e.aufnehmen("P", &i.to_string());
+        }
+        let max = (KACHELN_MAX, KACHELN_MAX);
+        assert_eq!(e.kacheln_jetzt(), (3, 3));
+        let mut drueck = |was| {
+            e.kacheln = e.kacheln_nach(was, max).unwrap();
+            e.kacheln_jetzt()
+        };
+        assert_eq!(drueck(Flacher), (4, 2));
+        assert_eq!(drueck(Drehen), (2, 4));
+        assert_eq!(drueck(Breiter), (3, 4));
+        assert_eq!(drueck(Flacher), (3, 3));
+        assert_eq!(drueck(Flacher), (4, 2));
+        assert_eq!(drueck(Flacher), (8, 1));
+        assert_eq!(drueck(Drehen), (1, 8));
+        assert_eq!(drueck(Hoeher), (1, 9));
+        // Am Anschlag und am Bildschirmrand ist Schluss
+        assert_eq!((e.kacheln_nach(Schmaler, max), e.kacheln_nach(Hoeher, (20, 9)), e.kacheln_nach(Drehen, (8, 20))), (None, None, None));
+        // Quadratisch: Drehen ändert nichts
+        e.kacheln = (3, 3);
+        assert_eq!((e.kacheln_nach(Drehen, max), e.kacheln_nach(Schmaler, (20, 3))), (None, None));
+        // Aus jeder Lage und mit jeder Anzahl passt nach jedem Knopf alles hinein
+        for n in 0..=30 {
+            e.programme = (0..n).map(|i| Programm { name: String::new(), pfad: i.to_string(), widget: true, leiste: false }).collect();
+            for s in 1..=KACHELN_MAX {
+                for z in 1..=KACHELN_MAX {
+                    e.kacheln = (s, z);
+                    for was in [Schmaler, Breiter, Flacher, Hoeher, Drehen] {
+                        if let Some(neu) = e.kacheln_nach(was, max) {
+                            let f = Einstellungen { kacheln: neu, ..e.clone() };
+                            let (a, b) = f.kacheln_jetzt();
+                            assert!(a >= 1 && b >= 1 && a * b >= n && (a, b) != e.kacheln_jetzt(), "{n} {s}x{z} {was:?} {neu:?}");
+                        }
+                    }
+                }
+            }
+        }
+        for t in ["0x3", "3x13", "3", "axb", "-1x2"] {
+            assert_eq!(Einstellungen::lesen(&format!("kacheln={t}")).kacheln, (3, 1));
+        }
+    }
+
+    #[test]
     fn raster_trifft_eigene_kacheln() {
-        let r = Raster { spalten: 3, breite: 92, hoehe: 84, rand: 10 };
-        assert_eq!((r.groesse(0), r.groesse(2), r.groesse(7)), ((112, 104), (204, 104), (296, 272)));
+        let r = Raster { spalten: 3, zeilen: 3, breite: 92, hoehe: 84, rand: 10 };
+        assert_eq!(r.groesse(), (296, 272));
         for n in 1..9 {
             for i in 0..n {
-                let (x, y) = r.ecke(i, n);
+                let (x, y) = r.ecke(i);
                 assert_eq!(r.treffer(x, y, n), Some(i));
                 assert_eq!(r.treffer(x + 91, y + 83, n), Some(i));
             }
