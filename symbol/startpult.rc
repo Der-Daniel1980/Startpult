@@ -1,0 +1,21 @@
+1 ICON "startpult.ico"
+1 24 "startpult.manifest"
+1 VERSIONINFO
+FILEVERSION @KOMMA@
+PRODUCTVERSION @KOMMA@
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040704B0"
+    BEGIN
+      VALUE "FileDescription", "Startpult"
+      VALUE "ProductName", "Startpult"
+      VALUE "FileVersion", "@PUNKT@"
+      VALUE "ProductVersion", "@PUNKT@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0407, 1200
+  END
+END
